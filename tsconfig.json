@@ -1,0 +1,16 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/shared" },
+    { "path": "./packages/engine" },
+    { "path": "./packages/protocol" },
+    { "path": "./packages/persistence" },
+    { "path": "./packages/security" },
+    { "path": "./packages/client" },
+    { "path": "./apps/cli" },
+    { "path": "./packages/observability" },
+    { "path": "./apps/api" },
+    { "path": "./apps/dashboard" },
+    { "path": "./apps/server" }
+  ]
+}

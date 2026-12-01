@@ -1,0 +1,23 @@
+{
+  "name": "@nexusdb/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -b",
+    "start": "node dist/index.js",
+    "benchmark": "node dist/benchmark.js"
+  },
+  "dependencies": {
+    "@nexusdb/engine": "*",
+    "@nexusdb/persistence": "*",
+    "@nexusdb/protocol": "*",
+    "@nexusdb/security": "*",
+    "@nexusdb/observability": "*"
+  },
+  "devDependencies": {
+    "tsx": "^4.21.0"
+  }
+}

@@ -1,0 +1,7 @@
+Task: P14-006
+Timestamp: 2026-12-01T16:22:30+05:30
+Result: PASS
+Commands: npm run typecheck; npm test
+Tests: 46 tests passed across 8 files
+Implementation: apps/cli/src/index.ts host/port/auth/timeout/json/raw/help/version parsing and safe Buffer array formatting
+Tests: tests/unit/cli.test.ts argument validation and JSON/null/binary formatting

@@ -1,0 +1,7 @@
+Task: P06-001 / P06-002 / P06-006
+Timestamp: 2026-12-01T15:41:46+05:30
+Result: PASS
+Commands: npm run typecheck; npm test
+Tests: 33 tests passed across 5 files
+Implementation: packages/protocol/src/index.ts incremental parser with maximum cumulative size, array items, depth, bulk size and malformed header rejection
+Tests: tests/unit/protocol.test.ts split, pipelined, oversized, nested and malformed frame coverage

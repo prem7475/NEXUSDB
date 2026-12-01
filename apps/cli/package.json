@@ -1,0 +1,9 @@
+{
+  "name": "@nexusdb/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "nexusdb": "dist/index.js" },
+  "scripts": { "build": "tsc -b", "start": "node dist/index.js" },
+  "dependencies": { "@nexusdb/client": "*" }
+}

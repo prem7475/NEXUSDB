@@ -1,0 +1,32 @@
+services:
+  nexusdb:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/engine.Dockerfile
+    environment:
+      NEXUSDB_HOST: 0.0.0.0
+      NEXUSDB_PORT: 6380
+      NEXUSDB_REQUIRE_AUTH: "true"
+      NEXUSDB_AUTH_TOKEN: ${NEXUSDB_AUTH_TOKEN:?Set NEXUSDB_AUTH_TOKEN before startup}
+      NEXUSDB_DATA_DIR: /app/data
+    volumes:
+      - nexusdb-data:/app/data
+    ports:
+      - "127.0.0.1:6380:6380"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    networks:
+      - nexusdb-private
+
+volumes:
+  nexusdb-data:
+
+networks:
+  nexusdb-private:
+    internal: true

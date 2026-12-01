@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.log
+data/
+!data/.gitkeep
+.data/
+*.nexusdb
+*.tsbuildinfo
+.idea/
+.DS_Store

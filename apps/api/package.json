@@ -1,0 +1,16 @@
+{
+  "name": "@nexusdb/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": { "build": "tsc -b", "dev": "tsx watch src/index.ts", "start": "node dist/index.js" },
+  "dependencies": {
+    "express": "*",
+    "helmet": "*",
+    "cors": "*",
+    "pino-http": "*",
+    "@nexusdb/observability": "*"
+  },
+  "devDependencies": { "tsx": "*", "supertest": "*" }
+}

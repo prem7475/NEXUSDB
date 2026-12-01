@@ -1,0 +1,16 @@
+Task: P23-001 / P23-003
+Timestamp: 2026-12-01T16:36:30+05:30
+Result: PARTIAL PASS
+Commands:
+- docker compose config
+- docker compose build nexusdb
+- docker compose up -d --build nexusdb
+- docker inspect --format '{{.State.Status}} {{.State.Health.Status}}' myownredis-nexusdb-1
+- docker compose down
+Results:
+- Compose configuration passed with a disposable 16+ character auth token.
+- Engine image built successfully on node:24-alpine with a non-root user.
+- Container rebuilt, started and reported running/healthy.
+- Internal TCP probe connected and received NOAUTH for unauthenticated PING.
+- Host localhost:6380 probing from PowerShell was refused by Docker Desktop host forwarding in this environment.
+Evidence: container logs and docker inspect were inspected directly; no deployment claims beyond local container lab.

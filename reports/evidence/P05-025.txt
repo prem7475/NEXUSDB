@@ -1,0 +1,7 @@
+Task: P05-025
+Timestamp: 2026-12-01T15:36:01+05:30
+Result: PASS
+Commands: npm run typecheck; npm test
+Tests: 31 tests passed across 5 files
+Implementation: packages/engine/src/index.ts signed-64 bigint parsing and overflow checks for INCR, DECR, INCRBY and DECRBY
+Tests: tests/unit/engine.test.ts exact max/min and noncanonical integer boundaries

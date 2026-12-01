@@ -1,0 +1,7 @@
+Task: P08-001 / P08-002 / P08-003 / P08-005
+Timestamp: 2026-12-01T15:56:27+05:30
+Result: PASS
+Commands: npm run typecheck; npm test
+Tests: 36 tests passed across 5 files
+Implementation: packages/engine/src/index.ts absolute expiration timestamps, min-heap, stale generation entries, lazy/active expiry and TTL heap replacement
+Tests: tests/unit/engine.test.ts stale TTL replacement and immediate/active expiry cases
