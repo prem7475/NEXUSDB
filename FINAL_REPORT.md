@@ -8,7 +8,7 @@
 - Status: In progress; not release-ready
 - Requirement ledger: 49 of 393 tasks verified (12.47%); 344 pending
 - Latest checks: 52 tests passed; typecheck, root build, dashboard build and progress validation passed
-- GitHub publishing: blocked because GitHub CLI is not authenticated; no remote repository or push exists
+- GitHub publishing: private repository [prem7475/NEXUSDB](https://github.com/prem7475/NEXUSDB) created; `main` pushed and remote HEAD verified
 
 ## Verified Scope
 

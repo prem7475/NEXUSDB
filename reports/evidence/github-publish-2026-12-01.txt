@@ -1,0 +1,11 @@
+GitHub repository publishing verification
+Timestamp: 2026-12-01T17:18:11.2138628+05:30
+Authenticated GitHub account: prem7475
+Repository: https://github.com/prem7475/NEXUSDB
+Visibility: PRIVATE
+Default branch: main
+Push result: PASS; local commits pushed to origin/main.
+Remote verification: git ls-remote origin refs/heads/main matched local HEAD.
+Verified HEAD: adde13243f6a13b81bf4db00bb906172b6944e83
+Working tree: clean and tracking origin/main at verification time.
+Secret handling: .env.example only; .env secrets and generated/local files excluded. A narrow token/PEM marker scan had no matches; this is not a full secret scan.
