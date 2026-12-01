@@ -9,7 +9,7 @@
 - Source requirements represented: 224.
 - Latest update: 2026-12-01, local time UTC+05:30.
 - Git: Local `main` branch tracks `origin/main`.
-- GitHub: Private repository [prem7475/NEXUSDB](https://github.com/prem7475/NEXUSDB) created and pushed. Remote `main` was verified to match local `HEAD`.
+- GitHub: Public repository [prem7475/NEXUSDB](https://github.com/prem7475/NEXUSDB). Remote `main` was verified to match local `HEAD`.
 
 ## Work Recorded Before This Handoff
 
@@ -43,7 +43,7 @@
 
 ## GitHub Publishing
 
-The repository is private at [prem7475/NEXUSDB](https://github.com/prem7475/NEXUSDB). The initial commits were pushed to `main`; the remote head was verified against local `HEAD`. A narrow scan found no obvious GitHub-token or PEM private-key markers, and `.env*`, `.idea/`, dependency folders, local data and generated output are excluded. This does not substitute for a dedicated secret scanner.
+The repository is public at [prem7475/NEXUSDB](https://github.com/prem7475/NEXUSDB). The `main` branch is pushed and its remote head was verified against local `HEAD`. The reachable main history was scanned for common provider tokens, private-key headers, credential-bearing URLs and quoted credential assignments; no matches were found. Gitleaks is not installed, so this is not a dedicated comprehensive secret scan. `.env*`, `.idea/`, dependency folders, local data and generated output are excluded.
 
 ## Resume Instructions
 

@@ -47,11 +47,11 @@ Not run in this session: lint, full security audit, E2E/browser tests, full clea
 
 ## GitHub Publishing Status
 
-Created the private GitHub repository [prem7475/NEXUSDB](https://github.com/prem7475/NEXUSDB) and pushed the local `main` branch. The remote branch was verified to match local `HEAD` (`adde13243f6a13b81bf4db00bb906172b6944e83`). The workspace was clean after the push. `.env*` secrets, `.idea/`, `node_modules/`, build output and local database data are excluded from Git.
+Created the GitHub repository [prem7475/NEXUSDB](https://github.com/prem7475/NEXUSDB), changed it to **public** at the user's request, and verified the remote `main` branch matches local `HEAD`. The public-bound history was scanned for common credential patterns with no matches; Gitleaks was unavailable, so this is not a comprehensive secret audit. `.env*` secrets, `.idea/`, `node_modules/`, build output and local database data are excluded from Git.
 
 ## Resume Checklist
 
-- [x] Authenticate GitHub CLI, create the private NEXUSDB repository and push the local commits.
+- [x] Create the NEXUSDB GitHub repository, make it public and push the local commits.
 - [ ] Run `npm run verify:progress`, `npm test`, `npm run typecheck` and `npm run build`.
 - [ ] Continue with P00-003 and verify all task metadata/status requirements.
 - [ ] Fix and strongly test WATCH conflict behavior.

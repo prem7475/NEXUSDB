@@ -1,0 +1,15 @@
+GitHub public visibility verification
+Date: 2026-12-01
+Repository: https://github.com/prem7475/NEXUSDB
+Visibility: PUBLIC
+Default branch: main
+
+Before changing visibility, scanned 283 file versions across the three commits reachable from local main.
+Patterns included GitHub/provider tokens, AWS access keys, private-key headers, credential-bearing URLs,
+and quoted assigned credentials. No matches were found. Gitleaks was not installed, so this was a
+bounded pattern scan, not a comprehensive or certified secret audit.
+
+After visibility change:
+- gh repo view reported visibility PUBLIC.
+- git ls-remote origin refs/heads/main matched local HEAD.
+- Local branch remained clean and tracked origin/main.
