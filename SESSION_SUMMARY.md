@@ -47,7 +47,7 @@ Not run in this session: lint, full security audit, E2E/browser tests, full clea
 
 ## GitHub Publishing Status
 
-No Git repository or remote existed when inspected. The GitHub CLI check returned **not logged in**, so a GitHub repository could not be created and nothing could be pushed. Once GitHub CLI authentication is available, review staged paths and secrets, create a **private** repository by default, then push. Do not push `.env*` secrets, `.idea/`, `node_modules/`, build output or local database data.
+No Git repository or remote existed when inspected. A local `main` branch has since been initialized and committed as `c845d0a` (`Initialize NexusDB development project`). The GitHub CLI check returned **not logged in**, so a GitHub repository could not be created and nothing could be pushed. Once GitHub CLI authentication is available, review staged paths and secrets, create a **private** repository by default, then push. Do not push `.env*` secrets, `.idea/`, `node_modules/`, build output or local database data.
 
 ## Resume Checklist
 
