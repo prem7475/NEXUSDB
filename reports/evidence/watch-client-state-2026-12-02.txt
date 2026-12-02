@@ -1,0 +1,19 @@
+NexusDB transaction and connection-state regression
+Timestamp: 2026-12-02 (local timezone UTC+05:30)
+
+Changes:
+- TCP server holds selected database in connection-local state and scopes synchronous engine execution to that database.
+- WATCH stores the watched database and binary-safe canonical key identity.
+- Engine key-version lookup performs targeted lazy expiration before returning the version.
+- Added TCP tests for two clients selecting different DBs, binary-key delete/recreate invalidation and the exact RESP2 null-array EXEC abort.
+- Added an engine test for WATCH version changes caused by lazy expiration.
+
+Verification:
+- npm test -- tests/integration/tcp.test.ts tests/unit/engine.test.ts: PASS, 2 files / 27 tests.
+- npm test: PASS, 11 files / 55 tests.
+- npm run typecheck: PASS.
+- npm run build: PASS.
+- npm run lint: PASS after enabling ESLint 9 flat configuration and fixing two violations.
+- npm run verify:progress: PASS, 393 total / 45 verified / 348 pending / 11.45%.
+
+Tasks P05-023, P05-031, P10-070 and P10-071 remain pending. Outstanding criteria include per-database ACL/tenant isolation, watcher-aware version metadata reclamation, queue-time transaction validation/EXECABORT, eviction conflict handling and complete watcher lifecycle/concurrency coverage.

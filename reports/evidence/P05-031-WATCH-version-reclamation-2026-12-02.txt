@@ -1,0 +1,49 @@
+Task ID: P05-031
+Task: Implement key versions that survive deletion/recreation and avoid ABA bugs; reclaim metadata safely when no watchers depend on it.
+Completion status: Verified
+Completion timestamp: 2026-12-02T13:02:35+05:30
+
+Functionality implemented:
+- Expiration heap generations are distinct from key mutation versions.
+- WATCH versions use canonical byte-key and selected-database identity.
+- Version tombstones remain available while at least one watcher holds a reference.
+- Tombstones are reclaimed after the final watcher releases the reference.
+- Engine WATCH tracks the same binary key in multiple selected databases independently.
+- TCP releases watcher references on UNWATCH, DISCARD, EXEC completion/abort/denial, and client disconnect.
+- LPOP/RPOP preserve binary key identity.
+
+Files created:
+- reports/evidence/P05-031-WATCH-version-reclamation-2026-12-02.txt
+
+Files modified:
+- apps/server/src/index.ts
+- packages/engine/src/index.ts
+- tests/integration/tcp.test.ts
+- tests/unit/engine.test.ts
+- task-ledger.json
+- MASTER_PLAN.md
+- Redis_Engine_Master_Agent_Prompt.md
+- PROGRESS.md
+- TEST_REPORT.md
+- SESSION_SUMMARY.md
+
+Dependencies installed: None.
+
+Verification:
+- `npm run build`: passed.
+- `npm run typecheck`: passed.
+- `npm run lint`: passed.
+- `npm test -- tests/integration/tcp.test.ts tests/unit/engine.test.ts`: passed, 2 files / 33 tests.
+- `npm test`: passed, 11 files / 61 tests.
+- `npm run verify:progress`: passed after task synchronization (393 total, 46 verified, 347 pending, 11.70%).
+
+Errors encountered and resolved:
+- The lazy-expiration test initially expected a tombstone to remain when it had only read a version and had not registered a watcher. Changed it to register with `watchKey`, then reran tests successfully.
+
+Security and scope notes:
+- WATCH keys stay binary-safe; no lossy UTF-8 conversion is used for identity.
+- Disconnect and transaction lifecycle cleanup prevent stale watcher references.
+- Eviction-triggered WATCH conflicts and simultaneous-update stress coverage remain incomplete and stay pending under P10-071.
+
+Remaining required tasks: 347.
+Next task: P00-003 task metadata/dependency reconciliation.

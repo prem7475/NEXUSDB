@@ -11,8 +11,83 @@ if (!fs.existsSync(canonicalPath) || !fs.existsSync(planPath) || !fs.existsSync(
 }
 
 const ledger = JSON.parse(fs.readFileSync(ledgerPath, "utf8"));
+const allowedStatuses = new Set(["pending", "in-progress", "blocked", "verified", "not-applicable"]);
+const requiredMetadataFields = [
+  "dependencies",
+  "component",
+  "implementationFiles",
+  "acceptanceTest",
+  "evidence",
+  "lastVerifiedCommit",
+  "lastVerifiedAt",
+  "blocker",
+];
+const metadataErrors = [];
 const ids = ledger.tasks.map((task) => task.id);
 if (new Set(ids).size !== ids.length) throw new Error("Duplicate task IDs found");
+if (ledger.schemaVersion !== 1) metadataErrors.push("task-ledger.json must declare schemaVersion 1");
+for (const field of requiredMetadataFields) {
+  if (!ledger.metadataFields?.includes(field)) metadataErrors.push(`task-ledger.json metadataFields is missing '${field}'`);
+}
+for (const task of ledger.tasks) {
+  for (const field of requiredMetadataFields) {
+    if (!Object.prototype.hasOwnProperty.call(task, field)) metadataErrors.push(`${task.id}: missing ${field}`);
+  }
+  if (!allowedStatuses.has(task.status)) metadataErrors.push(`${task.id}: invalid status '${task.status}'`);
+  if (!Array.isArray(task.dependencies) || task.dependencies.some((dependency) => typeof dependency !== "string")) {
+    metadataErrors.push(`${task.id}: dependencies must be an array of task IDs`);
+  } else if (new Set(task.dependencies).size !== task.dependencies.length) {
+    metadataErrors.push(`${task.id}: dependencies must not contain duplicates`);
+  }
+  if (!Array.isArray(task.implementationFiles) || task.implementationFiles.some((file) => typeof file !== "string")) {
+    metadataErrors.push(`${task.id}: implementationFiles must be an array of paths`);
+  }
+  if (typeof task.component !== "string" || task.component.trim() === "") metadataErrors.push(`${task.id}: component must be a non-empty string`);
+  if (task.acceptanceTest !== null && typeof task.acceptanceTest !== "string") metadataErrors.push(`${task.id}: acceptanceTest must be a string or null`);
+  if (task.lastVerifiedCommit !== null && typeof task.lastVerifiedCommit !== "string") metadataErrors.push(`${task.id}: lastVerifiedCommit must be a string or null`);
+  if (task.lastVerifiedAt !== null && (typeof task.lastVerifiedAt !== "string" || Number.isNaN(Date.parse(task.lastVerifiedAt)))) {
+    metadataErrors.push(`${task.id}: lastVerifiedAt must be an ISO-compatible date or null`);
+  }
+  if (task.blocker !== null && typeof task.blocker !== "string") metadataErrors.push(`${task.id}: blocker must be a string or null`);
+  if (task.status === "verified" && (!task.evidence || !task.lastVerifiedAt || !task.acceptanceTest)) {
+    metadataErrors.push(`${task.id}: verified tasks require evidence, acceptanceTest, and lastVerifiedAt`);
+  }
+  if (task.status === "verified" && task.dependencies?.some((dependency) => {
+    const prerequisite = ledger.tasks.find((candidate) => candidate.id === dependency);
+    return prerequisite && !["verified", "not-applicable"].includes(prerequisite.status);
+  })) {
+    metadataErrors.push(`${task.id}: cannot be verified while a dependency is incomplete`);
+  }
+  if (task.status === "blocked" && (!task.blocker || task.blocker.trim() === "")) {
+    metadataErrors.push(`${task.id}: blocked tasks require blocker details`);
+  }
+  if (task.status === "not-applicable" && (!task.blocker || task.blocker.trim() === "")) {
+    metadataErrors.push(`${task.id}: not-applicable tasks require a rationale in blocker`);
+  }
+}
+for (const task of ledger.tasks) {
+  for (const dependency of task.dependencies ?? []) {
+    if (!ids.includes(dependency)) metadataErrors.push(`${task.id}: unknown dependency '${dependency}'`);
+    if (dependency === task.id) metadataErrors.push(`${task.id}: task cannot depend on itself`);
+  }
+}
+const visiting = new Set();
+const visited = new Set();
+const taskById = new Map(ledger.tasks.map((task) => [task.id, task]));
+function visitDependencies(taskId) {
+  if (visiting.has(taskId)) {
+    metadataErrors.push(`${taskId}: dependency cycle detected`);
+    return;
+  }
+  if (visited.has(taskId)) return;
+  visiting.add(taskId);
+  for (const dependency of taskById.get(taskId)?.dependencies ?? []) {
+    if (taskById.has(dependency)) visitDependencies(dependency);
+  }
+  visiting.delete(taskId);
+  visited.add(taskId);
+}
+for (const task of ledger.tasks) visitDependencies(task.id);
 
 const plan = fs.readFileSync(planPath, "utf8");
 const canonical = fs.readFileSync(canonicalPath, "utf8");
@@ -50,8 +125,9 @@ const uniqueSourceIds = new Set(sourceIds);
 const mapped = new Set(ledger.tasks.map((task) => task.source).flatMap((value) => value ? [value] : []));
 const missingSource = [...uniqueSourceIds].filter((id) => !mapped.has(id));
 
-if (missingPlan.length || missingCanonical.length || missingEvidence.length || missingSource.length || planMismatches.length || canonicalMismatches.length) {
+if (metadataErrors.length || missingPlan.length || missingCanonical.length || missingEvidence.length || missingSource.length || planMismatches.length || canonicalMismatches.length) {
   const details = [
+    metadataErrors.length ? `Invalid task metadata:\n${metadataErrors.join("\n")}` : "",
     missingPlan.length ? `Missing from MASTER_PLAN: ${missingPlan.map((task) => task.id).join(", ")}` : "",
     missingCanonical.length ? `Missing from canonical prompt: ${missingCanonical.map((task) => task.id).join(", ")}` : "",
     missingEvidence.length ? `Missing evidence: ${missingEvidence.map((task) => task.id).join(", ")}` : "",

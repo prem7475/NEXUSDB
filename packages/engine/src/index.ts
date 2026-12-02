@@ -105,6 +105,45 @@ const bulk = (value: Buffer | string | null): EngineResult => ({
 const array = (value: unknown[]): EngineResult => ({ kind: "array", value });
 const error = (message: string): EngineResult => ({ kind: "error", message });
 
+const COMMAND_ARITY: Readonly<Record<string, readonly [number, number]>> = {
+  PING: [1, 2], ECHO: [2, 2], SELECT: [2, 2], DBSIZE: [1, 1],
+  GET: [2, 2], SET: [3, Number.POSITIVE_INFINITY], DEL: [2, Number.POSITIVE_INFINITY], EXISTS: [2, Number.POSITIVE_INFINITY],
+  MGET: [2, Number.POSITIVE_INFINITY], MSET: [3, Number.POSITIVE_INFINITY],
+  INCR: [2, 2], DECR: [2, 2], INCRBY: [3, 3], DECRBY: [3, 3], EXPIRE: [3, 3], PEXPIRE: [3, 3],
+  TTL: [2, 2], PTTL: [2, 2], PERSIST: [2, 2], APPEND: [3, 3], STRLEN: [2, 2], SETNX: [3, 3], GETSET: [3, 3],
+  LPUSH: [3, Number.POSITIVE_INFINITY], RPUSH: [3, Number.POSITIVE_INFINITY], LPOP: [2, 2], RPOP: [2, 2],
+  LRANGE: [4, 4], LLEN: [2, 2], HSET: [4, Number.POSITIVE_INFINITY], HGET: [3, 3], HDEL: [3, Number.POSITIVE_INFINITY],
+  HGETALL: [2, 2], HEXISTS: [3, 3], SADD: [3, Number.POSITIVE_INFINITY], SREM: [3, Number.POSITIVE_INFINITY],
+  SMEMBERS: [2, 2], SISMEMBER: [3, 3], SCARD: [2, 2], ZADD: [4, Number.POSITIVE_INFINITY],
+  ZREM: [3, Number.POSITIVE_INFINITY], ZRANGE: [4, Number.POSITIVE_INFINITY], ZSCORE: [3, 3], ZCARD: [2, 2],
+  XADD: [5, Number.POSITIVE_INFINITY], XRANGE: [4, Number.POSITIVE_INFINITY], XREAD: [5, Number.POSITIVE_INFINITY],
+  PUBLISH: [3, 3], SCAN: [2, Number.POSITIVE_INFINITY], FLUSHDB: [1, 1], FLUSHALL: [1, 1], INFO: [1, 1], SAVE: [1, 1],
+};
+
+export function validateCommandArgs(args: readonly Buffer[]): EngineResult | null {
+  const command = args[0]?.toString("utf8").toUpperCase() ?? "";
+  const arity = COMMAND_ARITY[command];
+  if (!arity) return error(`ERR unknown command '${command.toLowerCase()}'`);
+  if (args.length < arity[0] || args.length > arity[1]) {
+    return error(`ERR wrong number of arguments for '${command.toLowerCase()}'`);
+  }
+  if ((command === "MSET" && (args.length - 1) % 2 !== 0)
+    || ((command === "HSET" || command === "ZADD") && args.length % 2 !== 0)) {
+    return error(`ERR wrong number of arguments for '${command.toLowerCase()}'`);
+  }
+  if (command === "SET" && args.length > 3) {
+    const option = args[3]?.toString("utf8").toUpperCase();
+    const expiration = args[4]?.toString("utf8") ?? "";
+    if (args.length !== 5 || (option !== "EX" && option !== "PX")) {
+      return error("ERR syntax error");
+    }
+    if (!/^[1-9]\d*$/.test(expiration) || !Number.isSafeInteger(Number(expiration))) {
+      return error("ERR invalid expire time in 'set' command");
+    }
+  }
+  return null;
+}
+
 export class NexusEngine {
   readonly databases = new Map<number, Map<string, NexusValue>>();
   readonly expirations = new Map<number, Map<string, number>>();
@@ -120,7 +159,10 @@ export class NexusEngine {
   private expiredKeys = 0;
   private evictedKeys = 0;
   private transactionQueue: Buffer[][] | null = null;
-  private watchedVersions = new Map<string, number>();
+  private watchedVersions = new Map<string, { key: Buffer; databaseIndex: number; version: number }>();
+  private readonly watchReferences = new Map<number, Map<string, number>>();
+  private readonly expiryGenerations = new Map<number, Map<string, number>>();
+  private expirySequence = 0;
   private expiryHeap: ExpiryHeapEntry[] = [];
 
   constructor(public readonly databaseCount = 16, options: EngineOptions = {}) {
@@ -131,6 +173,8 @@ export class NexusEngine {
       this.databases.set(i, new Map());
       this.expirations.set(i, new Map());
       this.keyVersions.set(i, new Map());
+      this.watchReferences.set(i, new Map());
+      this.expiryGenerations.set(i, new Map());
     }
   }
 
@@ -148,13 +192,13 @@ export class NexusEngine {
     return this.expirations.get(index)!;
   }
 
-  private versionDb(index = this.selectedDatabase): Map<string, number> {
-    return this.keyVersions.get(index)!;
+  private touch(key: string): void {
+    this.touchKey(this.selectedDatabase, key);
   }
 
-  private touch(key: string): void {
-    const versions = this.versionDb();
-    versions.set(key, (versions.get(key) ?? 0) + 1);
+  private clearExpiryKey(databaseIndex: number, key: string): void {
+    this.expirations.get(databaseIndex)?.delete(key);
+    this.expiryGenerations.get(databaseIndex)?.delete(key);
   }
 
   private assertValueSize(key: Buffer, value: Buffer): void {
@@ -210,8 +254,8 @@ export class NexusEngine {
   }
 
   private pushExpiry(databaseIndex: number, key: string, expiresAt: number): void {
-    const generation = (this.keyVersions.get(databaseIndex)?.get(key) ?? 0) + 1;
-    this.keyVersions.get(databaseIndex)?.set(key, generation);
+    const generation = ++this.expirySequence;
+    this.expiryGenerations.get(databaseIndex)?.set(key, generation);
     const entry: ExpiryHeapEntry = { databaseIndex, key, expiresAt, generation };
     this.expiryHeap.push(entry);
     let index = this.expiryHeap.length - 1;
@@ -250,7 +294,7 @@ export class NexusEngine {
     if (this.expiryHeap.length <= liveCount * 2 + 128) return;
     this.expiryHeap = this.expiryHeap.filter((entry) => {
       const expiresAt = this.expirations.get(entry.databaseIndex)?.get(entry.key);
-      const generation = this.keyVersions.get(entry.databaseIndex)?.get(entry.key) ?? 0;
+      const generation = this.expiryGenerations.get(entry.databaseIndex)?.get(entry.key) ?? 0;
       return expiresAt === entry.expiresAt && generation === entry.generation;
     });
     this.rebuildExpiryHeap();
@@ -271,16 +315,20 @@ export class NexusEngine {
     }
   }
 
-  private lazyExpire(key: string): boolean {
-    const expiresAt = this.expiryDb().get(key);
+  private lazyExpireKey(databaseIndex: number, key: string): boolean {
+    const expiresAt = this.expirations.get(databaseIndex)?.get(key);
     if (expiresAt === undefined) return false;
     if (expiresAt > Date.now()) return false;
-    this.db().delete(key);
-    this.expiryDb().delete(key);
+    this.databases.get(databaseIndex)?.delete(key);
+    this.clearExpiryKey(databaseIndex, key);
     this.expiredKeys++;
     this.recomputeLogicalMemory();
-    this.touch(key);
+    this.touchKey(databaseIndex, key);
     return true;
+  }
+
+  private lazyExpire(key: string): boolean {
+    return this.lazyExpireKey(this.selectedDatabase, key);
   }
 
   activeExpire(limit = 20): number {
@@ -291,10 +339,10 @@ export class NexusEngine {
       if (!entry || entry.expiresAt > now) break;
       const expirations = this.expirations.get(entry.databaseIndex);
       const currentExpiresAt = expirations?.get(entry.key);
-      const currentGeneration = this.keyVersions.get(entry.databaseIndex)?.get(entry.key) ?? 0;
+      const currentGeneration = this.expiryGenerations.get(entry.databaseIndex)?.get(entry.key) ?? 0;
       if (currentExpiresAt !== entry.expiresAt || currentGeneration !== entry.generation) continue;
       this.databases.get(entry.databaseIndex)?.delete(entry.key);
-      expirations?.delete(entry.key);
+      this.clearExpiryKey(entry.databaseIndex, entry.key);
       this.expiredKeys++;
       this.touchKey(entry.databaseIndex, entry.key);
       removed++;
@@ -314,7 +362,49 @@ export class NexusEngine {
 
   private touchKey(databaseIndex: number, key: string): void {
     const versions = this.keyVersions.get(databaseIndex);
-    versions?.set(key, (versions.get(key) ?? 0) + 1);
+    if (!versions) return;
+    versions.set(key, (versions.get(key) ?? 0) + 1);
+    this.reclaimVersionIfUnwatched(databaseIndex, key);
+  }
+
+  private reclaimVersionIfUnwatched(databaseIndex: number, key: string): void {
+    if (this.databases.get(databaseIndex)?.has(key) || this.expirations.get(databaseIndex)?.has(key)) return;
+    if ((this.watchReferences.get(databaseIndex)?.get(key) ?? 0) > 0) return;
+    this.keyVersions.get(databaseIndex)?.delete(key);
+  }
+
+  watchKey(key: Buffer, databaseIndex = this.selectedDatabase): number {
+    const version = this.keyVersion(key, databaseIndex);
+    const canonicalKey = this.canonicalKey(key);
+    const references = this.watchReferences.get(databaseIndex);
+    if (!references) throw new Error("ERR DB index is out of range");
+    references.set(canonicalKey, (references.get(canonicalKey) ?? 0) + 1);
+    return version;
+  }
+
+  unwatchKey(key: Buffer, databaseIndex = this.selectedDatabase): void {
+    const canonicalKey = this.canonicalKey(key);
+    const references = this.watchReferences.get(databaseIndex);
+    if (!references) return;
+    const count = references.get(canonicalKey) ?? 0;
+    if (count <= 1) references.delete(canonicalKey);
+    else references.set(canonicalKey, count - 1);
+    this.reclaimVersionIfUnwatched(databaseIndex, canonicalKey);
+  }
+
+  private clearEngineWatches(): void {
+    for (const watch of this.watchedVersions.values()) {
+      this.unwatchKey(watch.key, watch.databaseIndex);
+    }
+    this.watchedVersions.clear();
+  }
+
+  keyVersion(key: Buffer, databaseIndex = this.selectedDatabase): number {
+    const versions = this.keyVersions.get(databaseIndex);
+    if (!versions) throw new Error("ERR DB index is out of range");
+    const canonicalKey = this.canonicalKey(key);
+    this.lazyExpireKey(databaseIndex, canonicalKey);
+    return versions.get(canonicalKey) ?? 0;
   }
 
   private getLive(key: string): NexusValue | undefined {
@@ -324,6 +414,8 @@ export class NexusEngine {
 
   execute(args: Buffer[]): EngineResult {
     if (args.length === 0) return error("ERR empty command");
+    const validationError = validateCommandArgs(args);
+    if (validationError) return validationError;
     const command = args[0].toString("utf8").toUpperCase();
     const rest = args.slice(1);
 
@@ -362,8 +454,8 @@ export class NexusEngine {
         case "GETSET": return this.getset(rest);
         case "LPUSH": return rest.length >= 2 ? this.listPush(rest, "left") : error("ERR wrong number of arguments for 'lpush'");
         case "RPUSH": return rest.length >= 2 ? this.listPush(rest, "right") : error("ERR wrong number of arguments for 'rpush'");
-        case "LPOP": return rest.length === 1 ? this.listPop(rest[0].toString("utf8"), "left") : error("ERR wrong number of arguments for 'lpop'");
-        case "RPOP": return rest.length === 1 ? this.listPop(rest[0].toString("utf8"), "right") : error("ERR wrong number of arguments for 'rpop'");
+        case "LPOP": return rest.length === 1 ? this.listPop(rest[0], "left") : error("ERR wrong number of arguments for 'lpop'");
+        case "RPOP": return rest.length === 1 ? this.listPop(rest[0], "right") : error("ERR wrong number of arguments for 'rpop'");
         case "LRANGE": return rest.length === 3 ? this.lrange(rest) : error("ERR wrong number of arguments for 'lrange'");
         case "LLEN": return rest.length === 1 ? this.llen(rest[0].toString("utf8")) : error("ERR wrong number of arguments for 'llen'");
         case "HSET": return rest.length >= 3 ? this.hset(rest) : error("ERR wrong number of arguments for 'hset'");
@@ -387,10 +479,23 @@ export class NexusEngine {
         case "PUBLISH": return rest.length === 2 ? this.publish(rest[0].toString("utf8"), rest[1]) : error("ERR wrong number of arguments for 'publish'");
         case "SCAN": return rest.length >= 1 ? this.scan(rest) : error("ERR wrong number of arguments for 'scan'");
         case "FLUSHDB":
-          this.db().clear(); this.expiryDb().clear(); this.recomputeLogicalMemory(); return OK;
+          {
+            const keys = [...this.db().keys()];
+            this.db().clear();
+            this.expiryDb().clear();
+            this.expiryGenerations.get(this.selectedDatabase)?.clear();
+            for (const key of keys) this.touchKey(this.selectedDatabase, key);
+            this.recomputeLogicalMemory();
+            return OK;
+          }
         case "FLUSHALL":
-          for (const database of this.databases.values()) database.clear();
-          for (const expirations of this.expirations.values()) expirations.clear();
+          for (const [databaseIndex, database] of this.databases) {
+            const keys = [...database.keys()];
+            database.clear();
+            this.expirations.get(databaseIndex)?.clear();
+            this.expiryGenerations.get(databaseIndex)?.clear();
+            for (const key of keys) this.touchKey(databaseIndex, key);
+          }
           this.recomputeLogicalMemory();
           return OK;
         case "INFO": return bulk("# Server\r\nnexusdb_version:0.1.0\r\nprocess_id:" + process.pid);
@@ -423,35 +528,42 @@ export class NexusEngine {
   watch(keys: Buffer[]): EngineResult {
     for (const keyBuffer of keys) {
       const key = this.canonicalKey(keyBuffer);
-      this.watchedVersions.set(key, this.versionDb().get(key) ?? 0);
+      const identity = `${this.selectedDatabase}:${key}`;
+      if (!this.watchedVersions.has(identity)) {
+        this.watchedVersions.set(identity, {
+          key: Buffer.from(keyBuffer),
+          databaseIndex: this.selectedDatabase,
+          version: this.watchKey(keyBuffer, this.selectedDatabase),
+        });
+      }
     }
     return OK;
   }
 
   unwatch(): EngineResult {
-    this.watchedVersions.clear();
+    this.clearEngineWatches();
     return OK;
   }
 
   discard(): EngineResult {
     if (this.transactionQueue === null) return error("ERR DISCARD without MULTI");
     this.transactionQueue = null;
-    this.watchedVersions.clear();
+    this.clearEngineWatches();
     return OK;
   }
 
   exec(): EngineResult {
     if (this.transactionQueue === null) return error("ERR EXEC without MULTI");
-    for (const [key, watchedVersion] of this.watchedVersions) {
-      if ((this.versionDb().get(key) ?? 0) !== watchedVersion) {
+    for (const watch of this.watchedVersions.values()) {
+      if (this.keyVersion(watch.key, watch.databaseIndex) !== watch.version) {
         this.transactionQueue = null;
-        this.watchedVersions.clear();
+        this.clearEngineWatches();
         return { kind: "null", value: null };
       }
     }
     const queue = this.transactionQueue;
     this.transactionQueue = null;
-    this.watchedVersions.clear();
+    this.clearEngineWatches();
     return array(queue.map((args) => this.execute(args)));
   }
 
@@ -484,6 +596,7 @@ export class NexusEngine {
       const expirations = this.expirations.get(index)!;
       database.clear();
       expirations.clear();
+      this.expiryGenerations.get(index)?.clear();
       const source = data.databases[index];
       if (!source) continue;
       for (const entry of source.entries ?? []) {
@@ -503,7 +616,12 @@ export class NexusEngine {
   }
 
   private set(rest: Buffer[]): EngineResult {
-    if (rest.length < 2) return error("ERR wrong number of arguments for 'set'");
+    let expiresAt: number | undefined;
+    if (rest.length > 2) {
+      const option = rest[2].toString("utf8").toUpperCase();
+      const duration = Number(rest[3].toString("utf8")) * (option === "EX" ? 1000 : 1);
+      expiresAt = Date.now() + duration;
+    }
     const key = this.canonicalKey(rest[0]);
     const value = rest[1];
     this.assertValueSize(rest[0], value);
@@ -514,20 +632,11 @@ export class NexusEngine {
     this.assertDataCapacity(incomingBytes - existingBytes);
     this.db().set(key, { type: "string", value });
     this.logicalDataBytes += incomingBytes - existingBytes;
-    this.expiryDb().delete(key);
+    this.clearExpiryKey(this.selectedDatabase, key);
     this.touch(key);
-    for (let i = 2; i < rest.length; i += 2) {
-      const option = rest[i].toString("utf8").toUpperCase();
-      if (option === "PX" && i + 1 < rest.length) {
-        const expiresAt = Date.now() + Number(rest[i + 1].toString("utf8"));
-        this.expiryDb().set(key, expiresAt);
-        this.pushExpiry(this.selectedDatabase, key, expiresAt);
-      }
-      if (option === "EX" && i + 1 < rest.length) {
-        const expiresAt = Date.now() + Number(rest[i + 1].toString("utf8")) * 1000;
-        this.expiryDb().set(key, expiresAt);
-        this.pushExpiry(this.selectedDatabase, key, expiresAt);
-      }
+    if (expiresAt !== undefined) {
+      this.expiryDb().set(key, expiresAt);
+      this.pushExpiry(this.selectedDatabase, key, expiresAt);
     }
     return OK;
   }
@@ -543,7 +652,7 @@ export class NexusEngine {
     for (const arg of rest) {
       const key = this.canonicalKey(arg);
       if (this.lazyExpire(key)) continue;
-      if (this.db().delete(key)) { this.expiryDb().delete(key); this.touch(key); removed++; }
+      if (this.db().delete(key)) { this.clearExpiryKey(this.selectedDatabase, key); this.touch(key); removed++; }
     }
     this.recomputeLogicalMemory();
     return integer(removed);
@@ -604,10 +713,17 @@ export class NexusEngine {
     const seconds = rest[1].toString("utf8");
     if (!/^[-+]?\d+$/.test(seconds)) return error("ERR value is not an integer or out of range");
     if (!this.getLive(key)) return integer(0);
-    if (duration <= 0) { this.db().delete(key); this.expiryDb().delete(key); return integer(1); }
+    if (duration <= 0) {
+      this.db().delete(key);
+      this.clearExpiryKey(this.selectedDatabase, key);
+      this.touch(key);
+      this.recomputeLogicalMemory();
+      return integer(1);
+    }
     const expiresAt = Date.now() + duration;
     this.expiryDb().set(key, expiresAt);
     this.pushExpiry(this.selectedDatabase, key, expiresAt);
+    this.touch(key);
     return integer(1);
   }
   private ttl(key: string, milliseconds: boolean): EngineResult {
@@ -622,7 +738,9 @@ export class NexusEngine {
   private persist(rest: Buffer[]): EngineResult {
     if (rest.length !== 1) return integer(0);
     const key = this.canonicalKey(rest[0]);
-    if (!this.getLive(key) || !this.expiryDb().delete(key)) return integer(0);
+    if (!this.getLive(key) || !this.expiryDb().has(key)) return integer(0);
+    this.clearExpiryKey(this.selectedDatabase, key);
+    this.touch(key);
     return integer(1);
   }
   private append(rest: Buffer[]): EngineResult {
@@ -655,7 +773,7 @@ export class NexusEngine {
     const old = this.getLive(key);
     if (old && old.type !== "string") return error("WRONGTYPE Operation against a key holding the wrong kind of value");
     this.db().set(key, { type: "string", value: rest[1] });
-    this.expiryDb().delete(key);
+    this.clearExpiryKey(this.selectedDatabase, key);
     this.touch(key);
     return bulk(old?.type === "string" ? old.value : null);
   }
@@ -668,17 +786,21 @@ export class NexusEngine {
     const key = this.canonicalKey(rest[0]);
     const current = this.ensureType(key, "list");
     const list = current?.type === "list" ? current.value : new NexusDeque();
-    for (const item of rest.slice(1)) side === "left" ? list.pushLeft(item) : list.pushRight(item);
+    for (const item of rest.slice(1)) {
+      if (side === "left") list.pushLeft(item);
+      else list.pushRight(item);
+    }
     this.db().set(key, { type: "list", value: list });
     this.touch(key);
     return integer(list.length);
   }
-  private listPop(key: string, side: "left" | "right"): EngineResult {
-    const current = this.ensureType(this.canonicalKey(key), "list");
+  private listPop(keyBuffer: Buffer, side: "left" | "right"): EngineResult {
+    const key = this.canonicalKey(keyBuffer);
+    const current = this.ensureType(key, "list");
     if (!current) return bulk(null);
     const list = current.value as NexusDeque;
     const item = side === "left" ? list.popLeft() : list.popRight();
-    if (list.length === 0) { this.db().delete(key); this.expiryDb().delete(key); }
+    if (list.length === 0) { this.db().delete(key); this.clearExpiryKey(this.selectedDatabase, key); }
     this.touch(key);
     return bulk(item);
   }

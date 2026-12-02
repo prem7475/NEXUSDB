@@ -1,6 +1,6 @@
 import net from "node:net";
 import { timingSafeEqual } from "node:crypto";
-import { NexusEngine } from "@nexusdb/engine";
+import { NexusEngine, validateCommandArgs } from "@nexusdb/engine";
 import { RespParser, serializeResp } from "@nexusdb/protocol";
 import { restoreSnapshot, saveSnapshot } from "@nexusdb/persistence";
 import { EngineAclPolicy, type EngineRole } from "@nexusdb/security";
@@ -77,7 +77,7 @@ export function createNexusServer(config: ServerConfig, engine?: NexusEngine) {
   });
   const aclPolicy = new EngineAclPolicy({
     role: config.aclRole,
-    databases: new Set([boundedEngine.selectedDatabase]),
+    databases: new Set(boundedEngine.databases.keys()),
     keyPrefixes: config.aclKeyPrefixes.map((prefix) => Buffer.from(prefix)),
     channels: config.aclChannels.map((channel) => Buffer.from(channel)),
     deniedCommands: new Set(["FLUSHALL","FLUSHDB","CONFIG","SAVE","BGSAVE"]),
@@ -96,10 +96,32 @@ export function createNexusServer(config: ServerConfig, engine?: NexusEngine) {
     const parser = new RespParser(config.maxRequestBytes);
     let authenticated = !config.authRequired;
     let transactionQueue: Buffer[][] | null = null;
-    const watchedVersions = new Map<string, number>();
+    let transactionQueueAborted = false;
+    let selectedDatabase = boundedEngine.selectedDatabase;
+    const watchedVersions = new Map<string, { key: Buffer; databaseIndex: number; version: number }>();
+    const executeForClient = (commandArgs: Buffer[]) => {
+      const previousDatabase = boundedEngine.selectedDatabase;
+      boundedEngine.selectedDatabase = selectedDatabase;
+      try {
+        const result = boundedEngine.execute(commandArgs);
+        selectedDatabase = boundedEngine.selectedDatabase;
+        return result;
+      } finally {
+        boundedEngine.selectedDatabase = previousDatabase;
+      }
+    };
+    const releaseWatchedVersions = () => {
+      for (const { key, databaseIndex } of watchedVersions.values()) {
+        boundedEngine.unwatchKey(key, databaseIndex);
+      }
+      watchedVersions.clear();
+    };
 
     socket.on("timeout", () => socket.end());
     socket.on("close", () => {
+      transactionQueue = null;
+      transactionQueueAborted = false;
+      releaseWatchedVersions();
       connections--;
       observability.connections.set(connections);
     });
@@ -125,52 +147,93 @@ export function createNexusServer(config: ServerConfig, engine?: NexusEngine) {
             socket.write(Buffer.from(authenticated ? "+OK\r\n" : "-ERR invalid password\r\n"));
             continue;
           }
-          const authorization = aclPolicy.authorize(command, args.slice(1), boundedEngine.selectedDatabase);
+          const authorization = aclPolicy.authorize(command, args.slice(1), selectedDatabase);
           if (!authorization.allowed) {
+            if (transactionQueue !== null) transactionQueueAborted = true;
             socket.write(Buffer.from(`-${authorization.message}\r\n`));
             continue;
           }
           if (command === "MULTI") {
-            if (transactionQueue !== null) socket.write(Buffer.from("-ERR MULTI calls can not be nested\r\n"));
-            else { transactionQueue = []; socket.write(Buffer.from("+OK\r\n")); }
+            if (transactionQueue !== null) {
+              transactionQueueAborted = true;
+              socket.write(Buffer.from("-ERR MULTI calls can not be nested\r\n"));
+            } else {
+              transactionQueue = [];
+              transactionQueueAborted = false;
+              socket.write(Buffer.from("+OK\r\n"));
+            }
             continue;
           }
           if (command === "DISCARD") {
             if (transactionQueue === null) socket.write(Buffer.from("-ERR DISCARD without MULTI\r\n"));
-            else { transactionQueue = null; watchedVersions.clear(); socket.write(Buffer.from("+OK\r\n")); }
+            else {
+              transactionQueue = null;
+              transactionQueueAborted = false;
+              releaseWatchedVersions();
+              socket.write(Buffer.from("+OK\r\n"));
+            }
             continue;
           }
           if (command === "WATCH") {
-            if (transactionQueue !== null) socket.write(Buffer.from("-ERR WATCH inside MULTI is not allowed\r\n"));
+            if (transactionQueue !== null) {
+              transactionQueueAborted = true;
+              socket.write(Buffer.from("-ERR WATCH inside MULTI is not allowed\r\n"));
+            }
             else if (args.length < 2) socket.write(Buffer.from("-ERR wrong number of arguments for 'watch'\r\n"));
             else {
-              for (const key of args.slice(1)) watchedVersions.set(key.toString("utf8"), boundedEngine.keyVersions.get(boundedEngine.selectedDatabase)?.get(key.toString("utf8")) ?? 0);
+              for (const key of args.slice(1)) {
+                const identity = `${selectedDatabase}:${key.toString("base64")}`;
+                if (!watchedVersions.has(identity)) {
+                  watchedVersions.set(identity, {
+                    key,
+                    databaseIndex: selectedDatabase,
+                    version: boundedEngine.watchKey(key, selectedDatabase),
+                  });
+                }
+              }
               socket.write(Buffer.from("+OK\r\n"));
             }
             continue;
           }
           if (command === "UNWATCH") {
-            watchedVersions.clear();
+            releaseWatchedVersions();
             socket.write(Buffer.from("+OK\r\n"));
             continue;
           }
           if (command === "EXEC") {
             if (transactionQueue === null) socket.write(Buffer.from("-ERR EXEC without MULTI\r\n"));
+            else if (transactionQueueAborted) {
+              transactionQueue = null;
+              transactionQueueAborted = false;
+              releaseWatchedVersions();
+              socket.write(Buffer.from("-EXECABORT Transaction discarded because of previous errors.\r\n"));
+            }
             else {
-              const conflicted = [...watchedVersions].some(([key, version]) => (boundedEngine.keyVersions.get(boundedEngine.selectedDatabase)?.get(key) ?? 0) !== version);
+              const conflicted = [...watchedVersions.values()].some(({ key, databaseIndex, version }) =>
+                boundedEngine.keyVersion(key, databaseIndex) !== version,
+              );
               if (conflicted) socket.write(Buffer.from("*-1\r\n"));
               else {
+                let authorizationDatabase = selectedDatabase;
                 const denied = transactionQueue.find((queued) => {
                   const queuedCommand = queued[0]?.toString("utf8").toUpperCase() ?? "";
-                  return !aclPolicy.authorize(queuedCommand, queued.slice(1), boundedEngine.selectedDatabase).allowed;
+                  const allowed = aclPolicy.authorize(queuedCommand, queued.slice(1), authorizationDatabase).allowed;
+                  if (allowed && queuedCommand === "SELECT" && queued.length === 2) {
+                    const targetDatabase = Number(queued[1].toString("utf8"));
+                    if (Number.isInteger(targetDatabase) && boundedEngine.databases.has(targetDatabase)) {
+                      authorizationDatabase = targetDatabase;
+                    }
+                  }
+                  return !allowed;
                 });
                 if (denied) {
                   socket.write(Buffer.from("-NOPERM transaction contains a denied command\r\n"));
                   transactionQueue = null;
-                  watchedVersions.clear();
+                  transactionQueueAborted = false;
+                  releaseWatchedVersions();
                   continue;
                 }
-                const replies = transactionQueue.map((queued) => boundedEngine.execute(queued));
+                const replies = transactionQueue.map((queued) => executeForClient(queued));
                 const encoded = replies.map((result) => {
                   if (result.kind === "error") return Buffer.from(`-${result.message}\r\n`);
                   if (result.kind === "simple") return Buffer.from(`+${String(result.value)}\r\n`);
@@ -182,13 +245,23 @@ export function createNexusServer(config: ServerConfig, engine?: NexusEngine) {
                 socket.write(Buffer.concat([Buffer.from(`*${encoded.length}\r\n`), ...encoded]));
               }
               transactionQueue = null;
-              watchedVersions.clear();
+              transactionQueueAborted = false;
+              releaseWatchedVersions();
             }
             continue;
           }
           if (transactionQueue !== null) {
-            if (transactionQueue.length >= 128) socket.write(Buffer.from("-ERR transaction queue is full\r\n"));
-            else { transactionQueue.push(args); socket.write(Buffer.from("+QUEUED\r\n")); }
+            const validationError = validateCommandArgs(args);
+            if (validationError) {
+              transactionQueueAborted = true;
+              socket.write(Buffer.from(`-${validationError.message ?? "ERR invalid command"}\r\n`));
+            } else if (transactionQueue.length >= 128) {
+              transactionQueueAborted = true;
+              socket.write(Buffer.from("-ERR transaction queue is full\r\n"));
+            } else {
+              transactionQueue.push(args);
+              socket.write(Buffer.from("+QUEUED\r\n"));
+            }
             continue;
           }
           if (command === "SAVE") {
@@ -203,7 +276,7 @@ export function createNexusServer(config: ServerConfig, engine?: NexusEngine) {
             continue;
           }
           const startedAt = performance.now();
-          const result = boundedEngine.execute(args);
+          const result = executeForClient(args);
           observability.recordCommand(command, result.kind === "error" ? "error" : "success", performance.now() - startedAt);
           let response: Buffer;
           if (result.kind === "error") response = Buffer.from(`-${result.message}\r\n`);

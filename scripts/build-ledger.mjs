@@ -3,6 +3,46 @@ import fs from "node:fs";
 const canonicalPath = "Redis_Engine_Master_Agent_Prompt.md";
 const canonical = fs.readFileSync(canonicalPath, "utf8");
 const sourceIds = [...new Set([...canonical.matchAll(/REQ-[0-9]+-[0-9]+/g)].map((match) => match[0]))];
+const verificationDates = new Map();
+for (const line of canonical.split(/\r?\n/)) {
+  const [timestamp, ids, transition] = line.split("|").map((value) => value.trim());
+  if (!transition?.includes("-> verified") || !/^\d{4}-\d\d-\d\dT/.test(timestamp)) continue;
+  for (const id of ids.split("/").map((value) => value.trim())) verificationDates.set(id, timestamp);
+}
+
+const COMPONENTS = {
+  "00": "Project governance",
+  "02": "Tooling and development environment",
+  "03": "System architecture",
+  "04": "Configuration and startup",
+  "05": "Storage engine",
+  "06": "RESP protocol and TCP server",
+  "07": "Command compatibility",
+  "08": "Expiration and memory management",
+  "09": "Persistence and recovery",
+  "10": "Transactions and concurrency",
+  "11": "Authentication and authorization",
+  "12": "Replication and clustering",
+  "13": "Messaging and streams",
+  "14": "SDK and CLI",
+  "15": "Control-plane API",
+  "16": "Web authentication",
+  "17": "Dashboard",
+  "18": "MANOR demo application",
+  "19": "Security validation",
+  "20": "Observability",
+  "21": "Testing",
+  "22": "Benchmarking",
+  "23": "Containers and local infrastructure",
+  "24": "Kubernetes and infrastructure as code",
+  "25": "CI/CD and supply chain",
+  "26": "Backup and operations",
+  "27": "Documentation",
+  "28": "Public release",
+  "29": "Final acceptance",
+  "30": "Requirement decomposition",
+  "31": "Technical references",
+};
 
 const tasks = sourceIds.map((source, index) => {
   const section = source.slice(4, 6);
@@ -14,7 +54,18 @@ const tasks = sourceIds.map((source, index) => {
     name,
     tier: Number(section) <= 14 ? "A" : Number(section) <= 18 ? "B" : Number(section) <= 27 ? "C/D" : "E",
     status: "pending",
+    dependencies: [],
+    component: COMPONENTS[section] ?? "Unassigned",
+    implementationFiles: [],
+    acceptanceTest: null,
     evidence: null,
+    lastVerifiedCommit: null,
+    lastVerifiedAt: null,
+    blocker: null,
+    implementationSummary: null,
+    acceptanceResults: null,
+    securityConsiderations: null,
+    nextAction: null,
   };
 });
 const commandNames = [
@@ -33,7 +84,18 @@ for (const command of commandNames) {
     name: `Implement, validate and test ${command} with arity, reply type, type/TTL/memory/ACL/durability semantics.`,
     tier: "A/B/C",
     status: "pending",
+    dependencies: [],
+    component: "Command compatibility",
+    implementationFiles: [],
+    acceptanceTest: null,
     evidence: null,
+    lastVerifiedCommit: null,
+    lastVerifiedAt: null,
+    blocker: null,
+    implementationSummary: null,
+    acceptanceResults: null,
+    securityConsiderations: null,
+    nextAction: null,
   });
 }
 for (let index = 1; index <= 45; index++) {
@@ -44,7 +106,18 @@ for (let index = 1; index <= 45; index++) {
     name: `Create and execute adversarial security scenario S${number}; record evidence or legitimate N/A/blocker.`,
     tier: "B/C",
     status: "pending",
+    dependencies: [],
+    component: "Security validation",
+    implementationFiles: [],
+    acceptanceTest: null,
     evidence: null,
+    lastVerifiedCommit: null,
+    lastVerifiedAt: null,
+    blocker: null,
+    implementationSummary: null,
+    acceptanceResults: null,
+    securityConsiderations: null,
+    nextAction: null,
   });
 }
 
@@ -54,11 +127,45 @@ const previousById = new Map(previous.tasks.map((task) => [task.id, task]));
 for (const task of tasks) {
   const old = previousById.get(task.id);
   if (old) {
-    task.status = old.status;
-    task.evidence = old.evidence ?? null;
+    task.status = old.status ?? task.status;
+    for (const field of Object.keys(task)) {
+      if (field !== "id" && field !== "source" && field !== "name" && field !== "tier") {
+        task[field] = old[field] ?? task[field];
+      }
+    }
   }
+  if (task.status === "verified" && !task.lastVerifiedAt) task.lastVerifiedAt = verificationDates.get(task.id) ?? null;
+  if (task.status === "verified" && !task.lastVerifiedAt && task.evidence && fs.existsSync(task.evidence)) {
+    const evidence = fs.readFileSync(task.evidence);
+    const text = evidence[0] === 0xff && evidence[1] === 0xfe
+      ? evidence.toString("utf16le")
+      : evidence.toString("utf8");
+    task.lastVerifiedAt = text.match(/Timestamp:\s*(\d{4}-\d\d-\d\dT[^\s]+)/)?.[1] ?? null;
+  }
+  if (task.status === "verified" && !task.acceptanceTest && task.evidence) {
+    task.acceptanceTest = `See ${task.evidence} for task acceptance evidence; record a specific test here when applicable.`;
+  }
+  if (!task.nextAction) task.nextAction = task.status === "verified"
+    ? "Retain status and rerun regressions when dependent code changes."
+    : "Implement and verify this task.";
 }
-fs.writeFileSync(previousLedgerPath, JSON.stringify({ tasks }, null, 2));
+fs.writeFileSync(previousLedgerPath, JSON.stringify({
+  schemaVersion: 1,
+  metadataFields: [
+    "id",
+    "tier",
+    "dependencies",
+    "status",
+    "component",
+    "implementationFiles",
+    "acceptanceTest",
+    "evidence",
+    "lastVerifiedCommit",
+    "lastVerifiedAt",
+    "blocker",
+  ],
+  tasks,
+}, null, 2));
 
 const counts = {
   total: tasks.length,
@@ -71,15 +178,16 @@ const counts = {
 };
 const nextTask = tasks.find((task) => task.status === "pending");
 const completion = ((counts.verified / counts.total) * 100).toFixed(2);
-const rows = tasks.map((task) => `| ${task.id} | ${task.source} | ${task.tier} | ${task.status} | ${task.name} |`);
+const tableValue = (value) => String(value ?? "not recorded").replace(/\|/g, "\\|");
+const rows = tasks.map((task) => `| ${task.id} | ${task.source} | ${task.tier} | ${task.status} | ${tableValue(task.dependencies.join(", ") || "none recorded")} | ${tableValue(task.component)} | ${tableValue(task.implementationFiles.join(", ") || "not recorded")} | ${tableValue(task.acceptanceTest)} | ${tableValue(task.evidence)} | ${tableValue(task.lastVerifiedCommit)} / ${tableValue(task.lastVerifiedAt)} | ${tableValue(task.blocker)} | ${tableValue(task.name)} |`);
 const plan = `# NexusDB Master Development Plan
 
 ## Exhaustive Requirement Ledger
 
-Current policy: every source \`REQ-*\` item is one atomic task until it is expanded or marked not-applicable. Verified tasks require real evidence and a passing acceptance test.
+Current policy: every source \`REQ-*\` item is one atomic task until it is expanded or marked not-applicable. Each ledger task stores release tier, explicit dependencies (an empty array means none recorded), responsible component, implementation files, acceptance test, evidence, last verification commit/date, and blocker.
 
-| Task ID | Source ID | Tier | Status | Atomic requirement |
-|---|---|---|---|---|
+| Task ID | Source ID | Tier | Status | Dependencies | Component | Implementation files | Acceptance test | Evidence | Last verified commit / date | Blocker | Atomic requirement |
+|---|---|---|---|---|---|---|---|---|---|---|---|
 ${rows.join("\n")}
 
 ## Mandatory Expanded Work
@@ -107,15 +215,19 @@ fs.writeFileSync("MASTER_PLAN.md", plan);
 const mirror = tasks.map((task) => `- [${task.status === "verified" ? "x" : " "}] ${task.id} ${task.name}
   - Source: ${task.source}
   - Required / conditional: required local
-  - Depends on: none
+  - Depends on: ${task.dependencies.join(", ") || "none recorded"}
+  - Responsible component: ${task.component}
   - Status: ${task.status}
-  - What was implemented: ${task.status === "verified" ? "Previously verified; consult the recorded evidence and event history." : "Not yet verified."}
-  - Changed files: ${task.status === "verified" ? "Per-task file mapping is not stored in task-ledger.json." : "None recorded yet."}
-  - Acceptance tests / results: ${task.status === "verified" ? "Historical task verification is recorded in the evidence/event history; current suite results are in TEST_REPORT.md." : "Not yet run."}
+  - What was implemented: ${task.implementationSummary ?? (task.status === "verified" ? "Previously verified; consult the recorded evidence and event history." : "Not yet verified.")}
+  - Changed files: ${task.implementationFiles.join("; ") || (task.status === "verified" ? "Not normalized in the task ledger; consult evidence." : "None recorded yet.")}
+  - Acceptance test: ${task.acceptanceTest ?? "Not recorded yet."}
+  - Acceptance tests / results: ${task.acceptanceResults ?? (task.status === "verified" ? "Historical task verification is recorded in the evidence/event history; see TEST_REPORT.md for current suite results." : "Not yet run.")}
   - Evidence: ${task.evidence ?? "none"}
-  - Verified at: ${task.status === "verified" ? "See append-only event history; exact timestamp is not stored per ledger task." : "Not yet verified."}
-  - Blocker: ${task.status === "blocked" ? "See progress notes for blocker details." : "None recorded."}
-  - Next action: ${task.status === "verified" ? "Retain status and rerun regressions when dependent code changes." : "Implement and verify this task."}`);
+  - Last verified commit: ${task.lastVerifiedCommit ?? "Not recorded."}
+  - Verified at: ${task.lastVerifiedAt ?? "Not yet verified."}
+  - Security considerations: ${task.securityConsiderations ?? "Not recorded."}
+  - Blocker: ${task.blocker ?? (task.status === "blocked" ? "Blocker details required." : "None recorded.")}
+  - Next action: ${task.nextAction}`);
 const liveCanonical = fs.readFileSync(canonicalPath, "utf8");
 const startMarker = "<!-- LIVE ATOMIC TASK ENTRIES START -->";
 const endMarker = "<!-- LIVE ATOMIC TASK ENTRIES END -->";

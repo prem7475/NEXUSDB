@@ -8,6 +8,18 @@ describe("NexusEngine", () => {
     expect(engine.execute([Buffer.from("GET"), Buffer.from([0])]).value).toEqual(Buffer.from([0, 255]));
   });
 
+  it("rejects malformed SET options before changing the key or its TTL", () => {
+    const engine = new NexusEngine();
+    engine.execute([Buffer.from("SET"), Buffer.from("key"), Buffer.from("before"), Buffer.from("PX"), Buffer.from("10000")]);
+
+    expect(engine.execute([Buffer.from("SET"), Buffer.from("key"), Buffer.from("after"), Buffer.from("NX")]).message)
+      .toBe("ERR syntax error");
+    expect(engine.execute([Buffer.from("SET"), Buffer.from("key"), Buffer.from("after"), Buffer.from("PX"), Buffer.from("invalid")]).message)
+      .toBe("ERR invalid expire time in 'set' command");
+    expect(engine.execute([Buffer.from("GET"), Buffer.from("key")]).value).toEqual(Buffer.from("before"));
+    expect(engine.execute([Buffer.from("PTTL"), Buffer.from("key")]).value).toBeGreaterThan(0);
+  });
+
   it("supports counters and overflow checks", () => {
     const engine = new NexusEngine();
     engine.execute([Buffer.from("SET"), Buffer.from("n"), Buffer.from("41")]);
@@ -109,6 +121,55 @@ describe("NexusEngine", () => {
     expect(engine.exec().kind).toBe("null");
   });
 
+  it("tracks key versions by canonical bytes and expires watched keys lazily", async () => {
+    const engine = new NexusEngine();
+    const key = Buffer.from([0xff, 0x00]);
+    engine.execute([Buffer.from("SELECT"), Buffer.from("1")]);
+    engine.execute([Buffer.from("SET"), key, Buffer.from("value")]);
+    engine.execute([Buffer.from("PEXPIRE"), key, Buffer.from("100")]);
+    const watchedVersion = engine.watchKey(key, 1);
+
+    engine.execute([Buffer.from("SELECT"), Buffer.from("0")]);
+    engine.execute([Buffer.from("SET"), key, Buffer.from("other database")]);
+    expect(engine.keyVersion(key, 1)).toBe(watchedVersion);
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(engine.keyVersion(key, 1)).toBeGreaterThan(watchedVersion);
+    engine.execute([Buffer.from("SELECT"), Buffer.from("1")]);
+    expect(engine.execute([Buffer.from("GET"), key]).kind).toBe("null");
+    engine.unwatchKey(key, 1);
+  });
+
+  it("retains deleted-key versions while watched and reclaims them after the final unwatch", () => {
+    const engine = new NexusEngine();
+    const key = Buffer.from([0xfe, 0x00]);
+    const identity = key.toString("base64");
+    const initialVersion = engine.watchKey(key, 0);
+
+    engine.execute([Buffer.from("SET"), key, Buffer.from("before")]);
+    engine.execute([Buffer.from("DEL"), key]);
+    expect(engine.keyVersions.get(0)?.has(identity)).toBe(true);
+    expect(engine.keyVersion(key, 0)).toBeGreaterThan(initialVersion);
+
+    engine.unwatchKey(key, 0);
+    expect(engine.keyVersions.get(0)?.has(identity)).toBe(false);
+  });
+
+  it("keeps engine WATCH entries distinct across databases", () => {
+    const engine = new NexusEngine();
+    const key = Buffer.from("same-key");
+    engine.watch([key]);
+    engine.selectedDatabase = 1;
+    engine.watch([key]);
+
+    engine.selectedDatabase = 0;
+    engine.execute([Buffer.from("SET"), key, Buffer.from("changed")]);
+    engine.selectedDatabase = 1;
+    engine.multi();
+    engine.queueTransactionCommand([Buffer.from("SET"), key, Buffer.from("queued")]);
+    expect(engine.exec().kind).toBe("null");
+  });
+
   it("discards queued transactions", () => {
     const engine = new NexusEngine();
     engine.multi();
@@ -134,6 +195,17 @@ describe("NexusEngine", () => {
     expect(engine.execute([Buffer.from("LLEN"), Buffer.from("l")]).value).toBe(10000);
     expect(engine.execute([Buffer.from("LPOP"), Buffer.from("l")]).value).toEqual(Buffer.from("4999"));
     expect(engine.execute([Buffer.from("RPOP"), Buffer.from("l")]).value).toEqual(Buffer.from("9999"));
+  });
+
+  it("preserves binary list-key identity for LPOP and RPOP", () => {
+    const engine = new NexusEngine();
+    const invalidUtf8Key = Buffer.from([0xff]);
+    const nulKey = Buffer.from([0x00]);
+    engine.execute([Buffer.from("LPUSH"), invalidUtf8Key, Buffer.from("invalid")]);
+    engine.execute([Buffer.from("RPUSH"), nulKey, Buffer.from("nul")]);
+
+    expect(engine.execute([Buffer.from("LPOP"), invalidUtf8Key]).value).toEqual(Buffer.from("invalid"));
+    expect(engine.execute([Buffer.from("RPOP"), nulKey]).value).toEqual(Buffer.from("nul"));
   });
 
   it("ignores stale expiry heap entries after TTL replacement", () => {

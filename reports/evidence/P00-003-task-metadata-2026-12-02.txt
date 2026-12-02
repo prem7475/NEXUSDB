@@ -1,0 +1,45 @@
+Task ID: P00-003
+Task: Add task metadata, dependency, status and verification tracking.
+Completion status: Verified
+Completion timestamp: 2026-12-02T13:15:11+05:30
+
+Implemented:
+- Added task-ledger schema version 1 and declared metadata fields for task ID, release tier, dependency IDs, status, responsible component, implementation files, acceptance test, evidence path, last verification commit/date and blocker.
+- Updated ledger generation to preserve existing task metadata, normalize previous verification dates from the append-only history or task evidence, and maintain per-task implementation/acceptance/security/next-action notes.
+- Expanded MASTER_PLAN.md and the canonical live task mirror with dependency, component, file, acceptance-test, evidence, verification and blocker fields.
+- Extended validation for schema fields, exact supported statuses, metadata types, evidence existence, verified-task verification metadata, dependency references, dependency cycles, blocked-task details and N/A rationales.
+- Kept task status and checkbox changes manual; file existence does not automatically verify or tick tasks.
+
+Files created:
+- reports/evidence/P00-003-task-metadata-2026-12-02.txt
+- tests/unit/progress-ledger.test.ts
+
+Files modified:
+- scripts/build-ledger.mjs
+- scripts/verify-progress.mjs
+- task-ledger.json
+- MASTER_PLAN.md
+- Redis_Engine_Master_Agent_Prompt.md
+- tests/unit/progress-ledger.test.ts
+
+Dependencies installed: None.
+
+Verification:
+- `npm run build:ledger`: passed and regenerated metadata-rich tracker documents.
+- `npm run verify:progress`: passed after task status/checklist synchronization (393 tasks, 47 verified, 346 pending, 0 in progress, 11.96%).
+- `npm test -- tests/unit/progress-ledger.test.ts`: passed, 1 file / 3 tests.
+- `npm test`: passed, 12 files / 64 tests.
+- `npm run build`: passed.
+- `npm run typecheck`: passed.
+- `npm run lint`: passed.
+
+Errors encountered and resolved: No implementation or test failures.
+
+Security and integrity considerations:
+- Task status transitions are never inferred from evidence-file presence.
+- Verified tasks must have evidence, an acceptance-test reference and an ISO-compatible verification date.
+- Dependency references must exist and form an acyclic graph; completed tasks cannot depend on unfinished tasks.
+- Secret values are not written to the ledger or evidence.
+
+Remaining required tasks after this task: 346.
+Next dependency-ready task: P00-004.

@@ -1,6 +1,6 @@
 # NexusDB Session Summary and Resume Handoff
 
-**Session date:** 2026-12-01
+**Session dates:** 2026-12-01 to 2026-12-02
 **Project state:** In progress; not release-ready
 **Current phase:** Pre-Tier A core stabilization and remaining requirements
 
@@ -52,9 +52,9 @@ Created the GitHub repository [prem7475/NEXUSDB](https://github.com/prem7475/NEX
 ## Resume Checklist
 
 - [x] Create the NEXUSDB GitHub repository, make it public and push the local commits.
-- [ ] Run `npm run verify:progress`, `npm test`, `npm run typecheck` and `npm run build`.
+- [x] Run focused and full tests, `npm run typecheck`, `npm run build`, `npm run lint`, and `npm run verify:progress`.
 - [ ] Continue with P00-003 and verify all task metadata/status requirements.
-- [ ] Fix and strongly test WATCH conflict behavior.
+- [ ] Finish WATCH conflict requirements, including eviction and simultaneous-update coverage; basic watcher cleanup and version reclamation are verified.
 - [ ] Integrate and fault-test WAL recovery.
 - [ ] Protect API metrics and finish authentication/ACL/TLS hardening.
 - [ ] Diagnose Docker host-to-container TCP connectivity.
@@ -70,3 +70,17 @@ npm run build
 ```
 
 Then continue with the first unresolved dependency-ready task. The repository is not complete, and no completion claim should be made until the required acceptance gates have been implemented and verified.
+
+## Continuation: 2026-12-02
+
+- Fixed a WATCH correctness bug: TCP server had stored watched key IDs as UTF-8 strings while engine key versions use canonical base64 byte identities. Added a public database-aware version lookup that resolves lazy expiration.
+- Changed TCP database selection from shared engine state to per-connection context. The engine's selected database is scoped around each synchronous command/transaction execution; the connection retains its own selected DB.
+- Added TCP regression tests for two simultaneous client database contexts, binary key identity, delete/recreate invalidation and exact aborted `EXEC` response; added engine tests for lazy-expiration version bumps.
+- Added ESLint 9 flat configuration and fixed two lint issues exposed by enabling it.
+- Reopened P05-023, P05-031, P10-070 and P10-071 rather than preserving inaccurate completion marks. P05-031 and P10-070 are now verified; per-database ACL/tenant isolation, eviction conflicts and concurrent WATCH coverage remain outstanding.
+- Completed P05-031 with DB-aware watcher references, safe key-version tombstone reclamation, independent expiry generations, binary LPOP/RPOP key handling and TCP disconnect cleanup.
+- Completed P00-004 by synchronizing current progress, failures, changed files, risks, ADR pointers and exact resume steps; progress verifier passed after final status synchronization.
+- Completed P10-070 with queue validation, 128-command cap, EXECABORT, runtime error results, DISCARD and explicit disconnect cleanup.
+- Latest ledger: 393 total, 49 verified, 344 pending, 12.47%.
+- Latest verification: TCP suite 12 tests passed; progress-ledger suite 3 tests passed; full suite 66 tests passed; typecheck, build, lint and progress validation passed.
+- Next recommended task: Implement P08-055 eviction policies, then complete dependent P10-071 eviction/concurrency coverage; P00-005 remains an ongoing process requirement.

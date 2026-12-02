@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { NexusClient } from "../../packages/client/src/index";
 import { createNexusServer } from "../../apps/server/src/index";
-import { NexusEngine } from "../../packages/engine/src/index";
 
 describe("NexusClient", () => {
   it("connects and executes typed commands over live TCP", async () => {
